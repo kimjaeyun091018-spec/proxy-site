@@ -50,6 +50,21 @@
       .replace(/@import\s+(['"])([^'"]+)\1/gi, function (m, q, u) { return "@import " + q + px(u) + q; });
   }
 
+  // HTML 문자열 안의 주소 (innerHTML 등으로 넣는 경우)
+  var ATTR_Q = /(\s(?:href|src|action|poster|data-src|formaction)\s*=\s*)(["'])(.*?)\2/gi;
+  var ATTR_U = /(\s(?:href|src|action|poster|data-src|formaction)\s*=\s*)([^\s"'>]+)/gi;
+  var SRCSET = /(\ssrcset\s*=\s*)(["'])(.*?)\2/gi;
+  var STYLE_A = /(\sstyle\s*=\s*)(["'])(.*?)\2/gi;
+  function unent(u) { return u.replace(/&amp;/g, "&"); }
+  function pxHtml(html) {
+    if (typeof html !== "string" || html.indexOf("=") < 0) return html;
+    return html
+      .replace(ATTR_Q, function (m, a, q, u) { return a + q + px(unent(u)) + q; })
+      .replace(ATTR_U, function (m, a, u) { return a + '"' + px(unent(u)) + '"'; })
+      .replace(SRCSET, function (m, a, q, u) { return a + q + pxSrcset(unent(u)) + q; })
+      .replace(STYLE_A, function (m, a, q, c) { return a + q + pxCss(c) + q; });
+  }
+
   // fetch
   var _fetch = window.fetch;
   if (_fetch) {
@@ -114,6 +129,25 @@
   hook(window.HTMLImageElement, "srcset", pxSrcset);
   hook(window.HTMLSourceElement, "srcset", pxSrcset);
 
+  ["innerHTML", "outerHTML"].forEach(function (k) {
+    var d = Object.getOwnPropertyDescriptor(Element.prototype, k);
+    if (!d || !d.set) return;
+    Object.defineProperty(Element.prototype, k, {
+      configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function (v) {
+        // <style>, <script> 안의 글자는 HTML이 아니므로 건드리지 않음
+        var t = this.nodeName;
+        d.set.call(this, t === "SCRIPT" || t === "STYLE" ? v : pxHtml(v));
+      },
+    });
+  });
+  var _iah = Element.prototype.insertAdjacentHTML;
+  Element.prototype.insertAdjacentHTML = function (pos, html) { return _iah.call(this, pos, pxHtml(html)); };
+  if (window.Range && Range.prototype.createContextualFragment) {
+    var _ccf = Range.prototype.createContextualFragment;
+    Range.prototype.createContextualFragment = function (h) { return _ccf.call(this, pxHtml(h)); };
+  }
+
   // JavaScript로 넣는 CSS (insertRule, replaceSync, el.style.xxx = "url(...)")
   if (window.CSSStyleSheet) {
     var CSP = CSSStyleSheet.prototype;
@@ -132,6 +166,22 @@
   }
 
   // <style> 태그에 글자로 들어가는 CSS (MediaWiki 등). 화면 그리기 전에 고쳐진다.
+  var FIX_ATTRS = ["src", "href", "poster", "action"];
+  function fixEl(el) {
+    if (el.nodeType !== 1 || el.id === "__proxy_bar" || el instanceof SVGElement) return;
+    FIX_ATTRS.forEach(function (a) {
+      var v = el.getAttribute(a);
+      if (v && /^(https?:)?\/\//i.test(v)) { var f = px(v); if (f !== v) _setAttr.call(el, a, f); }
+    });
+    var ss = el.getAttribute("srcset");
+    if (ss && /(https?:)?\/\//i.test(ss)) { var f2 = pxSrcset(ss); if (f2 !== ss) _setAttr.call(el, "srcset", f2); }
+  }
+  function fixTree(n) {
+    if (n.nodeType !== 1) return;
+    fixEl(n);
+    if (n.querySelectorAll) n.querySelectorAll("[src],[href],[srcset],[poster],[action]").forEach(fixEl);
+  }
+
   function fixStyle(el) {
     if (!el || el.nodeName !== "STYLE") return;
     var t = el.textContent, f = pxCss(t);
@@ -142,6 +192,7 @@
       if (m.type === "childList") {
         if (m.target.nodeName === "STYLE") fixStyle(m.target);
         m.addedNodes.forEach(function (n) {
+          if (document.readyState !== "loading") fixTree(n);
           if (n.nodeName === "STYLE") fixStyle(n);
           else if (n.querySelectorAll) n.querySelectorAll("style").forEach(fixStyle);
         });
