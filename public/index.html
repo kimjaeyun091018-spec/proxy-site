@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>웹 프록시</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      background: linear-gradient(135deg, #0f172a, #1e3a8a);
+      color: #f8fafc;
+    }
+    main { width: min(640px, 92vw); text-align: center; }
+    h1 { font-size: 2.2rem; margin: 0 0 8px; }
+    p.sub { color: #cbd5e1; margin: 0 0 28px; }
+    form { display: flex; gap: 8px; }
+    input {
+      flex: 1;
+      padding: 14px 18px;
+      font-size: 1rem;
+      border: 0;
+      border-radius: 12px;
+      outline: none;
+    }
+    input:focus { box-shadow: 0 0 0 3px #60a5fa; }
+    button {
+      padding: 14px 22px;
+      font-size: 1rem;
+      border: 0;
+      border-radius: 12px;
+      background: #3b82f6;
+      color: #fff;
+      cursor: pointer;
+    }
+    button:hover { background: #2563eb; }
+    .quick { margin-top: 22px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+    .quick a {
+      color: #e2e8f0;
+      background: rgba(255,255,255,.1);
+      padding: 6px 14px;
+      border-radius: 999px;
+      text-decoration: none;
+      font-size: .9rem;
+    }
+    .quick a:hover { background: rgba(255,255,255,.2); }
+    footer { margin-top: 40px; font-size: .8rem; color: #94a3b8; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>🌐 웹 프록시</h1>
+    <p class="sub">주소나 검색어를 입력하세요</p>
+    <form action="/go" method="get">
+      <input name="url" placeholder="예: wikipedia.org" autofocus autocomplete="off" required>
+      <button type="submit">이동</button>
+    </form>
+    <div class="quick">
+      <a href="/go?url=https://ko.wikipedia.org">위키백과</a>
+      <a href="/go?url=https://news.ycombinator.com">Hacker News</a>
+      <a href="/go?url=https://example.com">example.com</a>
+    </div>
+    <footer>로그인, 결제 등 개인정보 입력은 이 프록시를 통해 하지 마세요.</footer>
+  </main>
+</body>
+</html>
