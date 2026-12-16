@@ -34,6 +34,22 @@
   }
   window.__proxyUrl = px;
 
+  function pxSrcset(v) {
+    if (v == null) return v;
+    return String(v).split(",").map(function (part) {
+      var bits = part.trim().split(/\s+/);
+      bits[0] = px(bits[0]);
+      return bits.join(" ");
+    }).join(", ");
+  }
+
+  function pxCss(css) {
+    if (!css || css.indexOf("url(") < 0 && css.indexOf("@import") < 0) return css;
+    return String(css)
+      .replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, function (m, q, u) { return "url(" + q + px(u) + q + ")"; })
+      .replace(/@import\s+(['"])([^'"]+)\1/gi, function (m, q, u) { return "@import " + q + px(u) + q; });
+  }
+
   // fetch
   var _fetch = window.fetch;
   if (_fetch) {
@@ -68,11 +84,15 @@
   var URL_ATTRS = { src: 1, href: 1, action: 1, poster: 1, formaction: 1 };
   var _setAttr = Element.prototype.setAttribute;
   Element.prototype.setAttribute = function (name, value) {
-    if (URL_ATTRS[String(name).toLowerCase()] && !(this instanceof SVGElement)) value = px(value);
+    var n = String(name).toLowerCase();
+    if (URL_ATTRS[n] && !(this instanceof SVGElement)) value = px(value);
+    else if (n === "srcset" || n === "imagesrcset") value = pxSrcset(value);
+    else if (n === "style") value = pxCss(value);
     return _setAttr.call(this, name, value);
   };
 
-  function hook(Cls, prop) {
+  function hook(Cls, prop, fn) {
+    fn = fn || px;
     if (!Cls) return;
     var d = Object.getOwnPropertyDescriptor(Cls.prototype, prop);
     if (!d || !d.set) return;
@@ -80,7 +100,7 @@
       configurable: true,
       enumerable: d.enumerable,
       get: d.get,
-      set: function (v) { d.set.call(this, px(v)); },
+      set: function (v) { d.set.call(this, fn(v)); },
     });
   }
   hook(window.HTMLScriptElement, "src");
@@ -91,6 +111,52 @@
   hook(window.HTMLLinkElement, "href");
   hook(window.HTMLAnchorElement, "href");
   hook(window.HTMLFormElement, "action");
+  hook(window.HTMLImageElement, "srcset", pxSrcset);
+  hook(window.HTMLSourceElement, "srcset", pxSrcset);
+
+  // JavaScript로 넣는 CSS (insertRule, replaceSync, el.style.xxx = "url(...)")
+  if (window.CSSStyleSheet) {
+    var CSP = CSSStyleSheet.prototype;
+    var _ins = CSP.insertRule;
+    if (_ins) CSP.insertRule = function (r, i) { return _ins.call(this, pxCss(r), i); };
+    ["replace", "replaceSync"].forEach(function (n) {
+      var f = CSP[n];
+      if (f) CSP[n] = function (t) { return f.call(this, pxCss(t)); };
+    });
+  }
+  if (window.CSSStyleDeclaration) {
+    var _setProp = CSSStyleDeclaration.prototype.setProperty;
+    CSSStyleDeclaration.prototype.setProperty = function (k, v, pr) {
+      return _setProp.call(this, k, pxCss(v), pr);
+    };
+  }
+
+  // <style> 태그에 글자로 들어가는 CSS (MediaWiki 등). 화면 그리기 전에 고쳐진다.
+  function fixStyle(el) {
+    if (!el || el.nodeName !== "STYLE") return;
+    var t = el.textContent, f = pxCss(t);
+    if (f !== t) el.textContent = f;
+  }
+  new MutationObserver(function (list) {
+    list.forEach(function (m) {
+      if (m.type === "childList") {
+        if (m.target.nodeName === "STYLE") fixStyle(m.target);
+        m.addedNodes.forEach(function (n) {
+          if (n.nodeName === "STYLE") fixStyle(n);
+          else if (n.querySelectorAll) n.querySelectorAll("style").forEach(fixStyle);
+        });
+      } else if (m.type === "characterData" && m.target.parentNode) {
+        fixStyle(m.target.parentNode);
+      } else if (m.type === "attributes") {
+        // el.style.backgroundImage = "url(...)" 처럼 바뀐 style 속성
+        var v = m.target.getAttribute("style"), f = pxCss(v);
+        if (f !== v) _setAttr.call(m.target, "style", f);
+      }
+    });
+  }).observe(document, {
+    childList: true, subtree: true, characterData: true,
+    attributes: true, attributeFilter: ["style"],
+  });
 
   // Worker, EventSource
   ["Worker", "SharedWorker", "EventSource"].forEach(function (n) {
