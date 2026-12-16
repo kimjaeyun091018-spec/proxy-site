@@ -15,6 +15,7 @@ const PORT = process.env.PORT || 3000;
 const PREFIX = "/proxy/";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INDEX_HTML = path.join(__dirname, "public", "index.html");
+const CLIENT_JS = path.join(__dirname, "public", "client.js");
 
 // 브라우저로 그대로 넘기면 안 되는 응답 헤더
 const DROP_RESPONSE_HEADERS = new Set([
@@ -26,7 +27,7 @@ const DROP_RESPONSE_HEADERS = new Set([
   "content-length", // 내용을 고치므로 길이가 달라짐
   "transfer-encoding",
   "connection",
-  "set-cookie", // 쿠키는 지원하지 않음 (README 참고)
+  "set-cookie", // 따로 고쳐서 넘긴다 (rewriteSetCookie)
   "alt-svc",
 ]);
 
@@ -34,9 +35,12 @@ const DROP_RESPONSE_HEADERS = new Set([
 const PASS_REQUEST_HEADERS = [
   "accept",
   "accept-language",
+  "cache-control",
   "content-type",
+  "pragma",
   "range",
   "user-agent",
+  "x-requested-with",
 ];
 
 // ───────── 보안: 내부망 주소 차단 (SSRF 방지) ─────────
@@ -69,6 +73,58 @@ async function assertPublicHost(hostname) {
   if (addrs.some((a) => isPrivateIp(a.address))) {
     throw new Error("내부 주소에는 접속할 수 없습니다.");
   }
+}
+
+// ───────── 쿠키 ─────────
+// 원래 사이트의 쿠키를 브라우저에 저장하되, Path를 "/proxy/https://사이트/" 로 바꿔서
+// 사이트마다 쿠키가 섞이지 않게 한다. 쿠키는 서버가 아니라 사용자 브라우저에만 저장된다.
+const HOST_PREFIX = "__Host-";
+const HOST_ALIAS = "__ph_host-"; // __Host- 쿠키는 Path=/ 만 허용되므로 이름을 바꿔 저장
+
+function rewriteSetCookie(cookie, target, secureClient) {
+  const parts = cookie.split(";").map((p) => p.trim()).filter(Boolean);
+  let [nameValue, ...attrs] = parts;
+  if (nameValue.startsWith(HOST_PREFIX)) nameValue = HOST_ALIAS + nameValue.slice(HOST_PREFIX.length);
+  let cookiePath = "/";
+  const out = [nameValue];
+  for (const a of attrs) {
+    const [k, ...v] = a.split("=");
+    const key = k.trim().toLowerCase();
+    const val = v.join("=").trim();
+    if (key === "domain") continue;
+    if (key === "path") { cookiePath = val.startsWith("/") ? val : "/"; continue; }
+    if (key === "secure" && !secureClient) continue;
+    if (key === "samesite" && val.toLowerCase() === "none" && !secureClient) continue;
+    if (key === "partitioned" && !secureClient) continue;
+    out.push(a);
+  }
+  out.push("Path=" + PREFIX + target.origin + cookiePath);
+  return out.join("; ");
+}
+
+function restoreCookieHeader(header) {
+  if (!header) return null;
+  return header
+    .split(";")
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .map((c) => (c.startsWith(HOST_ALIAS) ? HOST_PREFIX + c.slice(HOST_ALIAS.length) : c))
+    .join("; ");
+}
+
+// 브라우저가 보낸 Referer(프록시 주소)를 원래 사이트 주소로 되돌림
+function realReferer(req, fallback) {
+  try {
+    const r = new URL(req.headers.referer);
+    const p = r.pathname + r.search;
+    if (p.startsWith(PREFIX)) return new URL(fixScheme(p.slice(PREFIX.length))).href;
+  } catch {}
+  return fallback;
+}
+
+function fixScheme(s) {
+  // 일부 환경은 "https://" 를 "https:/" 로 합쳐 버림
+  return s.replace(/^(https?):\/(?!\/)/i, "$1://");
 }
 
 // ───────── 주소 변환 ─────────
@@ -119,11 +175,15 @@ function rewriteHtml(html, base) {
   // 원본의 <base>, integrity(내용을 고치면 해시가 안 맞음) 제거
   html = html.replace(/<base\s[^>]*>/gi, "");
   html = html.replace(/\sintegrity\s*=\s*(["']).*?\1/gi, "");
+  // 페이지 맨 앞에 클라이언트 스크립트 넣기 (JS 요청도 프록시로)
+  const client = `<script src="/__proxy/client.js"></script>`;
+  if (/<head[^>]*>/i.test(html)) html = html.replace(/(<head[^>]*>)/i, `$1${client}`);
+  else html = client + html;
   // 화면 위쪽에 주소창 넣기
   const bar = `<div id="__proxy_bar" style="all:initial;position:fixed;z-index:2147483647;top:0;left:0;right:0;display:flex;gap:6px;padding:6px;background:#1f2937;font:14px sans-serif">
 <a href="/" style="color:#fff;text-decoration:none;padding:4px 8px">🏠</a>
 <form action="/go" method="get" style="all:initial;flex:1;display:flex;gap:6px">
-<input name="url" value="${escapeAttr(base)}" style="flex:1;padding:4px 8px;border-radius:4px;border:0;font:14px sans-serif">
+<input name="url" value="${escapeAttr(readableUrl(base))}" onfocus="this.select()" style="flex:1;min-width:0;padding:4px 8px;border-radius:4px;border:0;font:14px sans-serif">
 <button style="padding:4px 12px;border:0;border-radius:4px;background:#3b82f6;color:#fff;font:14px sans-serif;cursor:pointer">이동</button>
 </form></div><div style="height:40px"></div>`;
   if (/<body[^>]*>/i.test(html)) html = html.replace(/(<body[^>]*>)/i, `$1${bar}`);
@@ -131,6 +191,9 @@ function rewriteHtml(html, base) {
   return html;
 }
 
+function readableUrl(u) {
+  try { return decodeURI(u); } catch { return u; }
+}
 function decodeEntities(s) {
   return s.replace(/&amp;/g, "&");
 }
@@ -186,7 +249,12 @@ async function handleProxy(req, res, target) {
 
   const headers = {};
   for (const h of PASS_REQUEST_HEADERS) if (req.headers[h]) headers[h] = req.headers[h];
-  headers["referer"] = url.origin + "/";
+  headers["referer"] = realReferer(req, url.origin + "/");
+  if (req.headers.origin) headers["origin"] = new URL(headers["referer"]).origin;
+  const cookie = restoreCookieHeader(req.headers.cookie);
+  if (cookie) headers["cookie"] = cookie;
+  const secureClient =
+    req.headers["x-forwarded-proto"] === "https" || req.socket.encrypted === true;
 
   const init = { method: req.method, headers, redirect: "manual" };
   if (!["GET", "HEAD"].includes(req.method)) init.body = await readBody(req);
@@ -202,6 +270,10 @@ async function handleProxy(req, res, target) {
   upstream.headers.forEach((v, k) => {
     if (!DROP_RESPONSE_HEADERS.has(k)) outHeaders[k] = v;
   });
+  const setCookies = upstream.headers.getSetCookie();
+  if (setCookies.length) {
+    outHeaders["set-cookie"] = setCookies.map((c) => rewriteSetCookie(c, url, secureClient));
+  }
 
   // 리다이렉트 → 프록시 주소로 바꿔서 전달
   if (upstream.status >= 300 && upstream.status < 400 && upstream.headers.get("location")) {
@@ -238,6 +310,14 @@ const server = http.createServer(async (req, res) => {
       return res.end(await readFile(INDEX_HTML));
     }
 
+    if (reqUrl.pathname === "/__proxy/client.js") {
+      res.writeHead(200, {
+        "content-type": "application/javascript; charset=utf-8",
+        "cache-control": "public, max-age=300",
+      });
+      return res.end(await readFile(CLIENT_JS));
+    }
+
     if (reqUrl.pathname === "/healthz") {
       res.writeHead(200, { "content-type": "text/plain" });
       return res.end("ok");
@@ -253,10 +333,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.url.startsWith(PREFIX)) {
       // req.url을 그대로 써야 쿼리스트링이 보존된다
-      let target = req.url.slice(PREFIX.length);
-      // 일부 환경은 "https://" 를 "https:/" 로 합쳐 버림
-      target = target.replace(/^(https?):\/(?!\/)/i, "$1://");
-      return await handleProxy(req, res, target);
+      return await handleProxy(req, res, fixScheme(req.url.slice(PREFIX.length)));
     }
 
     // 스크립트가 "/api/..." 같은 루트 경로로 요청한 경우:
@@ -265,7 +342,7 @@ const server = http.createServer(async (req, res) => {
     if (ref) {
       const refPath = new URL(ref).pathname + new URL(ref).search;
       if (refPath.startsWith(PREFIX)) {
-        const origin = new URL(refPath.slice(PREFIX.length).replace(/^(https?):\/(?!\/)/i, "$1://")).origin;
+        const origin = new URL(fixScheme(refPath.slice(PREFIX.length))).origin;
         res.writeHead(307, { location: PREFIX + origin + req.url });
         return res.end();
       }
