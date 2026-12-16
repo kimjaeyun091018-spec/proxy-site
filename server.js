@@ -97,6 +97,11 @@ function rewriteHtml(html, base) {
     /(\s(?:href|src|action|poster|data-src|formaction)\s*=\s*)(["'])(.*?)\2/gi,
     (m, attr, q, u) => `${attr}${q}${toProxy(decodeEntities(u), base)}${q}`
   );
+  // 따옴표 없는 속성: src=/a.js
+  html = html.replace(
+    /(\s(?:href|src|action|poster|data-src|formaction)\s*=\s*)([^\s"'>]+)/gi,
+    (m, attr, u) => `${attr}"${toProxy(decodeEntities(u), base)}"`
+  );
   // srcset="a.jpg 1x, b.jpg 2x"
   html = html.replace(/(\ssrcset\s*=\s*)(["'])(.*?)\2/gi, (m, attr, q, list) => {
     const out = list
